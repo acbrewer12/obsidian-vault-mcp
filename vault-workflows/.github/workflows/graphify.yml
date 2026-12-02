@@ -19,9 +19,12 @@ on:
 permissions:
   contents: write           # lets the job commit the graph back
 
+# Obsidian Git pushes every minute, so cancelling the running build on each
+# push meant builds almost never finished. Let the running build finish;
+# GitHub keeps at most one newer run waiting behind it.
 concurrency:
-  group: graphify
-  cancel-in-progress: true
+  group: graphify-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   BACKEND: ${{ vars.GRAPHIFY_BACKEND || 'openai' }}

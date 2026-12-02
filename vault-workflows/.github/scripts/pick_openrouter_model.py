@@ -48,9 +48,16 @@ def http_json(url, payload=None, key=None, timeout=45):
 
 
 def is_free(model):
+    """Only OpenRouter's ":free" variants, with every listed price at zero.
+
+    Some paid models (e.g. per-request or audio-priced ones) show zero
+    prompt/completion prices but still need credits, so the slug matters.
+    """
+    if not model.get("id", "").endswith(":free"):
+        return False
     p = model.get("pricing") or {}
     try:
-        return float(p.get("prompt", 1)) == 0 and float(p.get("completion", 1)) == 0
+        return all(float(v) == 0 for v in p.values() if v not in (None, ""))
     except (TypeError, ValueError):
         return False
 
