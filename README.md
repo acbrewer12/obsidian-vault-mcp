@@ -111,8 +111,9 @@ Setup:
    OpenRouter.
 3. Vault repo → Settings → Actions → General → Workflow permissions → **Read
    and write**.
-4. Add `.github/workflows/graphify.yml` to the vault repo (see
-   `vault-workflow/.github/workflows/graphify.yml`). It runs daily, on pushes
+4. Copy `vault-workflows/.github/workflows/graphify.yml` **and**
+   `vault-workflows/.github/scripts/pick_openrouter_model.py` into the vault
+   repo at the same paths (`.github/...`). It runs daily, on pushes
    to `main`, and manually from the Actions tab.
 
 Every backend must run both steps: `graphify . --backend <name> --obsidian`,
@@ -121,9 +122,16 @@ skipping it gives a green run with no report). The workflow then commits
 `graphify-out/` back to the repo.
 
 Output lands in `graphify-out/` (`graph.json`, `GRAPH_REPORT.md`) and the
-server's three graph tools read it from GitHub. Free OpenRouter models are
-pulled and swapped often, so if a run fails with 402, 404 or an empty
-response, change `GRAPHIFY_MODEL` in the workflow. Graphify is a nice-to-have,
+server's three graph tools read it from GitHub.
+
+Free OpenRouter models are pulled and swapped often, so the workflow never
+hard-codes one. Each run, `pick_openrouter_model.py` lists the models that are
+free that day, sends each a tiny test request, and Graphify tries the ones
+that answer in order (finished chunks are cached, so a fallback model only
+redoes what the first one missed). To force a model, set the repo variable
+`GRAPHIFY_OPENROUTER_MODEL`; it is tried first, with the free models as the
+fallback. Graphify's version is pinned with `GRAPHIFY_VERSION` in the workflow
+so a new release can't break runs by surprise. Graphify is a nice-to-have,
 not something the rest of the vault depends on.
 
 ## Troubleshooting
