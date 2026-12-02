@@ -19,20 +19,26 @@ on:
 permissions:
   contents: write           # lets the job commit the graph back
 
+# Obsidian Git pushes every minute, so cancelling the running build on each
+# push meant builds almost never finished. Let the running build finish;
+# GitHub keeps at most one newer run waiting behind it.
 concurrency:
-  group: graphify
-  cancel-in-progress: true
+  group: graphify-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   BACKEND: ${{ vars.GRAPHIFY_BACKEND || 'openai' }}
+  # Pinned so a new Graphify release can't silently change flags or output.
+  # Bump on purpose after checking the release notes.
+  GRAPHIFY_VERSION: "0.9.124"
 
 jobs:
   graphify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -41,9 +47,9 @@ jobs:
       - name: Install Graphify
         run: |
           if [ "$BACKEND" = "gemini" ]; then
-            pip install "graphifyy[gemini]"
+            pip install "graphifyy[gemini]==${GRAPHIFY_VERSION}"
           else
-            pip install "graphifyy[openai]"
+            pip install "graphifyy[openai]==${GRAPHIFY_VERSION}"
           fi
 
       - name: Build graph (Gemini, 18+ only)
@@ -57,25 +63,60 @@ jobs:
           graphify . --backend gemini --obsidian
           graphify cluster-only .
 
+      # OpenRouter rotates its free models, so a hard-coded ":free" slug breaks
+      # every few weeks ("This model is unavailable for free"). Instead, ask
+      # OpenRouter which free models answer right now and use those.
+      # To force a model, set the repo variable GRAPHIFY_OPENROUTER_MODEL; it is
+      # tried first and the free models are the fallback.
+      - name: Pick a working free OpenRouter model
+        id: pick
+        if: env.BACKEND != 'gemini'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          PREFERRED_MODEL: ${{ vars.GRAPHIFY_OPENROUTER_MODEL }}
+        run: |
+          test -n "$OPENROUTER_API_KEY" || { echo "OPENROUTER_API_KEY secret is missing"; exit 1; }
+          python .github/scripts/pick_openrouter_model.py
+
       - name: Build graph (OpenRouter)
         if: env.BACKEND != 'gemini'
         env:
-          # OpenRouter is OpenAI-compatible. Change GRAPHIFY_MODEL if the free
-          # model gets pulled (they rotate often).
           OPENAI_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENAI_BASE_URL: https://openrouter.ai/api/v1
-          GRAPHIFY_MODEL: openai/gpt-oss-20b:free
+          MODELS: ${{ steps.pick.outputs.models }}
         run: |
-          test -n "$OPENAI_API_KEY" || { echo "OPENROUTER_API_KEY secret is missing"; exit 1; }
-          graphify . --backend openai --obsidian
-          # Second step builds GRAPH_REPORT.md; skipping it gives a "green"
-          # run with no report.
-          graphify cluster-only .
+          # Try each working model in turn. Graphify caches every chunk that
+          # succeeds, so a later model only redoes what an earlier one missed.
+          ok=""
+          while IFS= read -r model; do
+            [ -n "$model" ] || continue
+            echo "::group::Graphify with $model"
+            export GRAPHIFY_OPENAI_MODEL="$model"
+            # Second step builds GRAPH_REPORT.md; skipping it gives a "green"
+            # run with no report.
+            if graphify . --backend openai --obsidian --exclude ".git,.obsidian,.trash,graphify-out" \
+               && graphify cluster-only .; then
+              ok="$model"
+            fi
+            echo "::endgroup::"
+            [ -n "$ok" ] && break
+            echo "::warning::Graphify failed with $model, trying the next model"
+          done <<< "$MODELS"
+          [ -n "$ok" ] || { echo "::error::Graphify failed with every free model tried: $(echo $MODELS)"; exit 1; }
+          echo "Graph built with $ok" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Commit graph back
         run: |
           git config user.name "graphify-bot"
           git config user.email "graphify-bot@users.noreply.github.com"
           git add graphify-out
-          git diff --cached --quiet || git commit -m "Update knowledge graph"
-          git push
+          git diff --cached --quiet && exit 0
+          git commit -m "Update knowledge graph"
+          # Obsidian Git pushes notes every minute, so main has often moved on
+          # while the graph was building. Rebase onto it and retry; only this
+          # job writes graphify-out/, so the rebase can't conflict.
+          for i in 1 2 3 4 5; do
+            git pull --rebase --quiet origin main && git push && exit 0
+            sleep $((i * 5))
+          done
+          echo "::error::Could not push the graph after 5 tries"; exit 1
