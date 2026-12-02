@@ -93,7 +93,7 @@ one repo variable, so the same workflow works for any age.
 
 | Backend | Who it's for | Key (Actions secret) | Install extra |
 |---|---|---|---|
-| Mistral (default) | Anyone, including 13+ with parent permission. Free "Experiment" plan, no card, high limits. | `MISTRAL_API_KEY` | `graphifyy[openai]` |
+| Mistral (default) | Anyone, including 13+ with parent permission. Pay-as-you-go credits (no free API tier any more); cents a month for a daily build. | `MISTRAL_API_KEY` | `graphifyy[openai]` |
 | OpenRouter (automatic fallback) | Same as Mistral. Free, no card, but only 50 requests/day. | `OPENROUTER_API_KEY` | `graphifyy[openai]` |
 | `gemini` (Google) | **Only if the person who owns and uses the key is 18 or older.** | `GEMINI_API_KEY` | `graphifyy[gemini]` |
 
@@ -107,9 +107,10 @@ has a bigger context window than free OpenRouter models, so use it if you're
 Setup:
 1. Add the secret for your backend in the **vault repo** (Settings → Secrets
    and variables → Actions → Secrets).
-   For Mistral: sign up at console.mistral.ai, choose the free Experiment
-   plan, create an API key, and save it as `MISTRAL_API_KEY`. With no
-   Mistral key, the workflow uses OpenRouter instead.
+   For Mistral: sign up at admin.mistral.ai, choose **Pay-as-you-go** and
+   add a few dollars of credit (without it every call returns 402), create
+   an API key, and save it as `MISTRAL_API_KEY`. With no Mistral key, the
+   workflow uses OpenRouter instead.
 2. To use Gemini, add a repo **Variable** (same page, Variables tab) named
    `GRAPHIFY_BACKEND` with value `gemini`. Leave it unset (or `openai`) for
    OpenRouter.

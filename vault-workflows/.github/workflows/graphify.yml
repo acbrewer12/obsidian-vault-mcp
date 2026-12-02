@@ -1,8 +1,9 @@
 name: Graphify
 
 # Backends, in the order they're used:
-#   1. Mistral (main). Free "Experiment" plan, no card, ages 13+ with parent
-#      permission. Much higher limits than OpenRouter's free tier. Used when the
+#   1. Mistral (main). Pay-as-you-go API credits (Mistral ended its free API
+#      tier in 2026), ages 13+ with parent permission. A daily incremental
+#      build of a ~200-note vault costs cents a month. Used when the
 #      MISTRAL_API_KEY Actions secret is set. Model: repo variable
 #      GRAPHIFY_MISTRAL_MODEL, default mistral-small-latest.
 #   2. OpenRouter free models (fallback). Used when there's no Mistral key or
@@ -97,7 +98,7 @@ jobs:
                  && graphify cluster-only . --backend=deepseek; } 2>&1 | tee "$log"; then
             # 402 means the key works but its workspace has no plan turned on.
             if grep -q "Error code: 402" "$log"; then
-              echo "::error::Mistral key accepted, but its workspace has no API plan. In console.mistral.ai, open Admin, then Subscriptions/Billing, and activate the free Experiment plan, then re-run."
+              echo "::error::Mistral key accepted, but its workspace has no API plan. Mistral has no free API plan any more: in admin.mistral.ai choose Pay-as-you-go and add credits, then re-run."
             elif grep -q "Error code: 401" "$log"; then
               echo "::error::Mistral rejected the API key (401). Check the MISTRAL_API_KEY secret."
             fi
