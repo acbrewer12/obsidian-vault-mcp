@@ -113,8 +113,10 @@ Setup:
    and write**.
 4. Copy `vault-workflows/.github/workflows/graphify.yml` **and**
    `vault-workflows/.github/scripts/pick_openrouter_model.py` into the vault
-   repo at the same paths (`.github/...`). It runs daily, on pushes
-   to `main`, and manually from the Actions tab.
+   repo at the same paths (`.github/...`). It runs daily and
+   manually from the Actions tab, not on every push: a free OpenRouter
+   account only gets 50 free-model requests a day, and per-push builds use
+   that up within hours.
 
 Every backend must run both steps: `graphify . --backend <name> --obsidian`,
 **then** `graphify cluster-only .` (the second builds `GRAPH_REPORT.md`;

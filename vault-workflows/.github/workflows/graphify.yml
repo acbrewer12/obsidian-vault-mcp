@@ -7,13 +7,15 @@ name: Graphify
 #                               if that's true. Free-tier Gemini inputs can be used
 #                               by Google to improve its products.
 
+# No push trigger on purpose. Obsidian Git and the MCP server push many times
+# a day, and a free OpenRouter account only gets 50 free-model requests per
+# day across all models. Building on every push used that up within hours and
+# then every run failed with 429 "free-models-per-day". One daily build (plus
+# manual runs) fits easily, and Graphify's cache means it only re-reads notes
+# that changed.
 on:
   schedule:
     - cron: "0 9 * * *"   # daily, 9am UTC
-  push:
-    branches: [main]
-    paths-ignore:
-      - "graphify-out/**"  # don't re-run on its own output
   workflow_dispatch:
 
 permissions:
