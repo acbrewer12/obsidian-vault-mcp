@@ -1,12 +1,13 @@
 name: Graphify
 
 # Backends, in the order they're used:
-#   1. Mistral (main). Free "Experiment" plan, no card, ages 13+ with parent
-#      permission. Much higher limits than OpenRouter's free tier. Used when the
-#      MISTRAL_API_KEY Actions secret is set. Model: repo variable
-#      GRAPHIFY_MISTRAL_MODEL, default mistral-small-latest.
-#   2. OpenRouter free models (fallback). Used when there's no Mistral key or
-#      the Mistral build fails. Needs OPENROUTER_API_KEY. 50 requests/day.
+#   1. Claude, through the Claude subscription you already have (Pro or Max),
+#      via the Claude Code CLI. No API key and no extra cost: usage counts
+#      against the plan's normal limits. Used when the CLAUDE_CODE_OAUTH_TOKEN
+#      Actions secret is set (make it once with `claude setup-token`).
+#      Model: repo variable GRAPHIFY_CLAUDE_MODEL, default haiku.
+#   2. OpenRouter free models (fallback). Used when there's no Claude token or
+#      the Claude build fails. Needs OPENROUTER_API_KEY. 50 requests/day.
 #
 # Set the repo variable GRAPHIFY_BACKEND = gemini to use Gemini instead of both:
 #   Google Gemini API. Google requires the person who
@@ -22,7 +23,9 @@ name: Graphify
 # that changed.
 on:
   schedule:
-    - cron: "0 9 * * *"   # daily, 9am UTC
+    # 00:30 UTC: just after OpenRouter resets its free daily limit (midnight
+    # UTC), so the scheduled run always starts with the full allowance.
+    - cron: "30 0 * * *"
   workflow_dispatch:
 
 permissions:
@@ -37,7 +40,7 @@ concurrency:
 
 env:
   BACKEND: ${{ vars.GRAPHIFY_BACKEND || 'openai' }}
-  HAS_MISTRAL: ${{ secrets.MISTRAL_API_KEY != '' }}
+  HAS_CLAUDE: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
   # Pinned so a new Graphify release can't silently change flags or output.
   # Bump on purpose after checking the release notes.
   GRAPHIFY_VERSION: "0.9.124"
@@ -77,24 +80,44 @@ jobs:
           graphify . --backend gemini --obsidian
           graphify cluster-only .
 
-      # Mistral goes through Graphify's "deepseek" backend on purpose: that is
-      # the only OpenAI-compatible backend that sends max_tokens. The plain
-      # "openai" one sends max_completion_tokens, which Mistral rejects (422).
-      - name: Build graph (Mistral)
-        id: mistral
-        if: env.BACKEND != 'gemini' && env.HAS_MISTRAL == 'true'
+      # Graphify's "claude-cli" backend shells out to `claude -p`, which signs
+      # in with CLAUDE_CODE_OAUTH_TOKEN (a long-lived subscription token).
+      - name: Build graph (Claude subscription)
+        id: claude
+        if: env.BACKEND != 'gemini' && env.HAS_CLAUDE == 'true'
         continue-on-error: true   # fall back to OpenRouter below
         env:
-          DEEPSEEK_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-          DEEPSEEK_BASE_URL: https://api.mistral.ai/v1
-          GRAPHIFY_DEEPSEEK_MODEL: ${{ vars.GRAPHIFY_MISTRAL_MODEL || 'mistral-small-latest' }}
-          # The free plan allows about 1 request per second; let the SDK back
-          # off and retry on 429 instead of dropping chunks.
-          GRAPHIFY_MAX_RETRIES: "10"
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GRAPHIFY_CLAUDE_CLI_ARGS: --model ${{ vars.GRAPHIFY_CLAUDE_MODEL || 'haiku' }}
         run: |
-          graphify . --backend deepseek --obsidian --exclude ".git,.obsidian,.trash,graphify-out"
-          graphify cluster-only . --backend=deepseek
-          echo "Graph built with Mistral ($GRAPHIFY_DEEPSEEK_MODEL)" >> "$GITHUB_STEP_SUMMARY"
+          npm install -g @anthropic-ai/claude-code >/dev/null
+          log="$RUNNER_TEMP/claude.log"
+          ex='.git,.obsidian,.trash,graphify-out'
+          # Pass 1: smaller chunks than graphify's 60k default. With 60k, Haiku
+          # skipped some long chat-log notes and graphify's shrink guard then
+          # refused to save the graph at all.
+          # Pass 2 (only if pass 1 was incomplete): only the leftover files are
+          # re-sent (everything else is cached), in even smaller chunks, and
+          # --allow-partial saves the graph anyway. Anything still missing is
+          # marked for retry, so the next daily run picks it up.
+          build() {
+            graphify . --backend claude-cli --obsidian --exclude "$ex" "$@" 2>&1 | tee -a "$log"
+          }
+          fail() {
+            if grep -qiE "invalid api key|oauth token|authentication_error|unauthorized|HTTP 401" "$log"; then
+              echo "::error::Claude sign-in failed. Make a new token with 'claude setup-token' and update the CLAUDE_CODE_OAUTH_TOKEN secret."
+            elif grep -qiE "usage limit|rate.limit|rate_limit_error|HTTP 429" "$log"; then
+              echo "::warning::Hit the Claude plan's usage limit. Whatever was built is cached; the next run continues."
+            fi
+            exit 1
+          }
+          if ! build --token-budget 20000; then
+            grep -qiE "invalid api key|oauth token|authentication_error|unauthorized|HTTP 401|usage limit|rate.limit|rate_limit_error|HTTP 429" "$log" && fail
+            echo "::warning::Some notes were skipped; retrying just those in smaller chunks."
+            build --token-budget 8000 --allow-partial || fail
+          fi
+          graphify cluster-only . --backend=claude-cli 2>&1 | tee -a "$log" || fail
+          echo "Graph built with Claude ($GRAPHIFY_CLAUDE_CLI_ARGS)" >> "$GITHUB_STEP_SUMMARY"
 
       # OpenRouter rotates its free models, so a hard-coded ":free" slug breaks
       # every few weeks ("This model is unavailable for free"). Instead, ask
@@ -103,17 +126,17 @@ jobs:
       # tried first and the free models are the fallback.
       - name: Pick a working free OpenRouter model
         id: pick
-        if: env.BACKEND != 'gemini' && steps.mistral.outcome != 'success'
+        if: env.BACKEND != 'gemini' && steps.claude.outcome != 'success'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           PREFERRED_MODEL: ${{ vars.GRAPHIFY_OPENROUTER_MODEL }}
         run: |
-          test -n "$OPENROUTER_API_KEY" || { echo "::error::No working backend: add a MISTRAL_API_KEY (or OPENROUTER_API_KEY) Actions secret"; exit 1; }
+          test -n "$OPENROUTER_API_KEY" || { echo "::error::No working backend: add a CLAUDE_CODE_OAUTH_TOKEN (or OPENROUTER_API_KEY) Actions secret"; exit 1; }
           # Exits 0 with limited=true when today's free allowance is already used.
           python .github/scripts/pick_openrouter_model.py
 
       - name: Build graph (OpenRouter)
-        if: env.BACKEND != 'gemini' && steps.mistral.outcome != 'success'
+        if: env.BACKEND != 'gemini' && steps.claude.outcome != 'success'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENAI_BASE_URL: https://openrouter.ai/api/v1

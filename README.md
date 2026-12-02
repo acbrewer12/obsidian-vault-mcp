@@ -93,8 +93,8 @@ one repo variable, so the same workflow works for any age.
 
 | Backend | Who it's for | Key (Actions secret) | Install extra |
 |---|---|---|---|
-| Mistral (default) | Anyone, including 13+ with parent permission. Free "Experiment" plan, no card, high limits. | `MISTRAL_API_KEY` | `graphifyy[openai]` |
-| OpenRouter (automatic fallback) | Same as Mistral. Free, no card, but only 50 requests/day. | `OPENROUTER_API_KEY` | `graphifyy[openai]` |
+| Claude subscription (default) | Anyone with a Claude Pro or Max plan. No extra cost; uses the plan's limits. | `CLAUDE_CODE_OAUTH_TOKEN` | `graphifyy[openai]` + Claude Code CLI (installed by the workflow) |
+| OpenRouter (automatic fallback) | Anyone, including 13+ with parent permission. Free, no card, but only 50 requests/day. | `OPENROUTER_API_KEY` | `graphifyy[openai]` |
 | `gemini` (Google) | **Only if the person who owns and uses the key is 18 or older.** | `GEMINI_API_KEY` | `graphifyy[gemini]` |
 
 Why the split: Google's Gemini API terms say you must be 18 or older to use
@@ -107,9 +107,10 @@ has a bigger context window than free OpenRouter models, so use it if you're
 Setup:
 1. Add the secret for your backend in the **vault repo** (Settings → Secrets
    and variables → Actions → Secrets).
-   For Mistral: sign up at console.mistral.ai, choose the free Experiment
-   plan, create an API key, and save it as `MISTRAL_API_KEY`. With no
-   Mistral key, the workflow uses OpenRouter instead.
+   For Claude: on any computer with Claude Code installed, run
+   `claude setup-token`, sign in with your Claude account, and save the
+   token it prints as `CLAUDE_CODE_OAUTH_TOKEN`. With no token, the workflow
+   uses OpenRouter instead.
 2. To use Gemini, add a repo **Variable** (same page, Variables tab) named
    `GRAPHIFY_BACKEND` with value `gemini`. Leave it unset (or `openai`) for
    OpenRouter.
