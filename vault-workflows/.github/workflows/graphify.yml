@@ -92,8 +92,17 @@ jobs:
           # off and retry on 429 instead of dropping chunks.
           GRAPHIFY_MAX_RETRIES: "10"
         run: |
-          graphify . --backend deepseek --obsidian --exclude ".git,.obsidian,.trash,graphify-out"
-          graphify cluster-only . --backend=deepseek
+          log="$RUNNER_TEMP/mistral.log"
+          if ! { graphify . --backend deepseek --obsidian --exclude ".git,.obsidian,.trash,graphify-out" \
+                 && graphify cluster-only . --backend=deepseek; } 2>&1 | tee "$log"; then
+            # 402 means the key works but its workspace has no plan turned on.
+            if grep -q "Error code: 402" "$log"; then
+              echo "::error::Mistral key accepted, but its workspace has no API plan. In console.mistral.ai, open Admin, then Subscriptions/Billing, and activate the free Experiment plan, then re-run."
+            elif grep -q "Error code: 401" "$log"; then
+              echo "::error::Mistral rejected the API key (401). Check the MISTRAL_API_KEY secret."
+            fi
+            exit 1
+          fi
           echo "Graph built with Mistral ($GRAPHIFY_DEEPSEEK_MODEL)" >> "$GITHUB_STEP_SUMMARY"
 
       # OpenRouter rotates its free models, so a hard-coded ":free" slug breaks
