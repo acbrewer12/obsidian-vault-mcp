@@ -23,7 +23,9 @@ name: Graphify
 # that changed.
 on:
   schedule:
-    - cron: "0 9 * * *"   # daily, 9am UTC
+    # 00:30 UTC: just after OpenRouter resets its free daily limit (midnight
+    # UTC), so the scheduled run always starts with the full allowance.
+    - cron: "30 0 * * *"
   workflow_dispatch:
 
 permissions:
