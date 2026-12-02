@@ -37,6 +37,10 @@ env:
 jobs:
   graphify:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        # pipefail so "graphify ... | tee" still reports graphify's own failure
+        shell: bash -eo pipefail {0}
     steps:
       - uses: actions/checkout@v5
 
@@ -78,6 +82,7 @@ jobs:
           PREFERRED_MODEL: ${{ vars.GRAPHIFY_OPENROUTER_MODEL }}
         run: |
           test -n "$OPENROUTER_API_KEY" || { echo "OPENROUTER_API_KEY secret is missing"; exit 1; }
+          # Exits 0 with limited=true when today's free allowance is already used.
           python .github/scripts/pick_openrouter_model.py
 
       - name: Build graph (OpenRouter)
@@ -86,21 +91,41 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENAI_BASE_URL: https://openrouter.ai/api/v1
           MODELS: ${{ steps.pick.outputs.models }}
+          LIMITED: ${{ steps.pick.outputs.limited }}
         run: |
           # Try each working model in turn. Graphify caches every chunk that
           # succeeds, so a later model only redoes what an earlier one missed.
+          #
+          # "free-models-per-day" is the account's daily cap on ALL free models
+          # (50/day without credit), so once it shows up another model can't
+          # help. Stop there, keep whatever was built, and end green: the next
+          # daily run picks up the rest from the cache.
+          LIMIT_MSG="free-models-per-day"
+          limit_hit() {
+            echo "::warning::OpenRouter's free daily request limit is used up. Keeping what was built; the next daily run will finish the rest."
+            echo "Stopped early: OpenRouter free daily request limit reached. The next run continues from the cache." >> "$GITHUB_STEP_SUMMARY"
+          }
+          if [ "$LIMITED" = "true" ]; then limit_hit; exit 0; fi
           ok=""
+          log="$RUNNER_TEMP/graphify.log"
           while IFS= read -r model; do
             [ -n "$model" ] || continue
             echo "::group::Graphify with $model"
             export GRAPHIFY_OPENAI_MODEL="$model"
+            : > "$log"
             # Second step builds GRAPH_REPORT.md; skipping it gives a "green"
             # run with no report.
-            if graphify . --backend openai --obsidian --exclude ".git,.obsidian,.trash,graphify-out" \
-               && graphify cluster-only .; then
+            if graphify . --backend openai --obsidian --exclude ".git,.obsidian,.trash,graphify-out" 2>&1 | tee -a "$log" \
+               && graphify cluster-only . 2>&1 | tee -a "$log"; then
               ok="$model"
             fi
             echo "::endgroup::"
+            if grep -q "$LIMIT_MSG" "$log"; then
+              # Partial output still gets a report so the graph tools work.
+              [ -n "$ok" ] || graphify cluster-only . || true
+              limit_hit
+              exit 0
+            fi
             [ -n "$ok" ] && break
             echo "::warning::Graphify failed with $model, trying the next model"
           done <<< "$MODELS"
