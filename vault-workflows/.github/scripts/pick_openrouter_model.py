@@ -15,7 +15,9 @@ Inputs (environment):
 
 Output: the working model ids, one per line, on stdout. Also written to
 $GITHUB_OUTPUT as "models" when running inside GitHub Actions.
-Exits 1 if no free model answered.
+Exits 1 if no free model answered, except when the account's free daily
+request limit is used up: then it exits 0 with no models and writes
+"limited=true", so the workflow can skip the build instead of failing.
 
 Standard library only, so it runs before anything is pip-installed.
 """
@@ -94,6 +96,13 @@ def free_candidates(models):
     return [m["id"] for m in picks]
 
 
+DAILY_LIMIT_MARKER = "free-models-per-day"
+
+
+class DailyLimitReached(Exception):
+    """The account has used its free-model requests for today (all models)."""
+
+
 def probe(model_id, key):
     """True if the model answers a tiny chat request right now."""
     payload = {
@@ -104,8 +113,10 @@ def probe(model_id, key):
     try:
         out = http_json(f"{API}/chat/completions", payload, key=key)
     except urllib.error.HTTPError as e:
-        body = e.read().decode(errors="replace")[:200]
-        log(f"  {model_id}: HTTP {e.code} {body}")
+        body = e.read().decode(errors="replace")
+        log(f"  {model_id}: HTTP {e.code} {body[:200]}")
+        if e.code == 429 and DAILY_LIMIT_MARKER in body:
+            raise DailyLimitReached()
         return False
     except Exception as e:  # network error, timeout, bad JSON
         log(f"  {model_id}: {type(e).__name__} {e}")
@@ -146,12 +157,20 @@ def main():
     log(f"{len(candidates)} candidate model(s); probing up to {MAX_PROBES}")
 
     working = []
-    for model_id in candidates[:MAX_PROBES]:
-        if probe(model_id, key):
-            log(f"  {model_id}: OK")
-            working.append(model_id)
-            if len(working) >= want:
-                break
+    gh_out = os.environ.get("GITHUB_OUTPUT")
+    try:
+        for model_id in candidates[:MAX_PROBES]:
+            if probe(model_id, key):
+                log(f"  {model_id}: OK")
+                working.append(model_id)
+                if len(working) >= want:
+                    break
+    except DailyLimitReached:
+        log("OpenRouter's free daily request limit is used up; skipping today's build")
+        if gh_out:
+            with open(gh_out, "a") as f:
+                f.write("limited=true\n")
+        return 0
     # The free router is a good last resort even if we already have picks.
     if FREE_ROUTER in candidates and FREE_ROUTER not in working and FREE_ROUTER not in candidates[:MAX_PROBES]:
         working.append(FREE_ROUTER)
@@ -161,7 +180,6 @@ def main():
         return 1
 
     print("\n".join(working))
-    gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out:
         with open(gh_out, "a") as f:
             f.write("models<<EOF\n" + "\n".join(working) + "\nEOF\n")

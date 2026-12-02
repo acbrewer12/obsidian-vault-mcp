@@ -93,7 +93,8 @@ one repo variable, so the same workflow works for any age.
 
 | Backend | Who it's for | Key (Actions secret) | Install extra |
 |---|---|---|---|
-| `openai` (OpenRouter, default) | Anyone, including 13+ with parent permission. Free, no card. | `OPENROUTER_API_KEY` | `graphifyy[openai]` |
+| Mistral (default) | Anyone, including 13+ with parent permission. Free "Experiment" plan, no card, high limits. | `MISTRAL_API_KEY` | `graphifyy[openai]` |
+| OpenRouter (automatic fallback) | Same as Mistral. Free, no card, but only 50 requests/day. | `OPENROUTER_API_KEY` | `graphifyy[openai]` |
 | `gemini` (Google) | **Only if the person who owns and uses the key is 18 or older.** | `GEMINI_API_KEY` | `graphifyy[gemini]` |
 
 Why the split: Google's Gemini API terms say you must be 18 or older to use
@@ -106,6 +107,9 @@ has a bigger context window than free OpenRouter models, so use it if you're
 Setup:
 1. Add the secret for your backend in the **vault repo** (Settings → Secrets
    and variables → Actions → Secrets).
+   For Mistral: sign up at console.mistral.ai, choose the free Experiment
+   plan, create an API key, and save it as `MISTRAL_API_KEY`. With no
+   Mistral key, the workflow uses OpenRouter instead.
 2. To use Gemini, add a repo **Variable** (same page, Variables tab) named
    `GRAPHIFY_BACKEND` with value `gemini`. Leave it unset (or `openai`) for
    OpenRouter.
@@ -113,8 +117,10 @@ Setup:
    and write**.
 4. Copy `vault-workflows/.github/workflows/graphify.yml` **and**
    `vault-workflows/.github/scripts/pick_openrouter_model.py` into the vault
-   repo at the same paths (`.github/...`). It runs daily, on pushes
-   to `main`, and manually from the Actions tab.
+   repo at the same paths (`.github/...`). It runs daily and
+   manually from the Actions tab, not on every push: a free OpenRouter
+   account only gets 50 free-model requests a day, and per-push builds use
+   that up within hours.
 
 Every backend must run both steps: `graphify . --backend <name> --obsidian`,
 **then** `graphify cluster-only .` (the second builds `GRAPH_REPORT.md`;
