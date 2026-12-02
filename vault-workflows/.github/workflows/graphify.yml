@@ -1,8 +1,15 @@
 name: Graphify
 
-# Backend choice (repo Settings -> Secrets and variables -> Actions -> Variables):
-#   GRAPHIFY_BACKEND = openai   (default) OpenRouter, works for ages 13+ with parent permission
-#   GRAPHIFY_BACKEND = gemini   Google Gemini API. Google requires the person who
+# Backends, in the order they're used:
+#   1. Mistral (main). Free "Experiment" plan, no card, ages 13+ with parent
+#      permission. Much higher limits than OpenRouter's free tier. Used when the
+#      MISTRAL_API_KEY Actions secret is set. Model: repo variable
+#      GRAPHIFY_MISTRAL_MODEL, default mistral-small-latest.
+#   2. OpenRouter free models (fallback). Used when there's no Mistral key or
+#      the Mistral build fails. Needs OPENROUTER_API_KEY. 50 requests/day.
+#
+# Set the repo variable GRAPHIFY_BACKEND = gemini to use Gemini instead of both:
+#   Google Gemini API. Google requires the person who
 #                               owns/uses the key to be 18 or older. Only pick this
 #                               if that's true. Free-tier Gemini inputs can be used
 #                               by Google to improve its products.
@@ -30,6 +37,7 @@ concurrency:
 
 env:
   BACKEND: ${{ vars.GRAPHIFY_BACKEND || 'openai' }}
+  HAS_MISTRAL: ${{ secrets.MISTRAL_API_KEY != '' }}
   # Pinned so a new Graphify release can't silently change flags or output.
   # Bump on purpose after checking the release notes.
   GRAPHIFY_VERSION: "0.9.124"
@@ -69,6 +77,25 @@ jobs:
           graphify . --backend gemini --obsidian
           graphify cluster-only .
 
+      # Mistral goes through Graphify's "deepseek" backend on purpose: that is
+      # the only OpenAI-compatible backend that sends max_tokens. The plain
+      # "openai" one sends max_completion_tokens, which Mistral rejects (422).
+      - name: Build graph (Mistral)
+        id: mistral
+        if: env.BACKEND != 'gemini' && env.HAS_MISTRAL == 'true'
+        continue-on-error: true   # fall back to OpenRouter below
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          DEEPSEEK_BASE_URL: https://api.mistral.ai/v1
+          GRAPHIFY_DEEPSEEK_MODEL: ${{ vars.GRAPHIFY_MISTRAL_MODEL || 'mistral-small-latest' }}
+          # The free plan allows about 1 request per second; let the SDK back
+          # off and retry on 429 instead of dropping chunks.
+          GRAPHIFY_MAX_RETRIES: "10"
+        run: |
+          graphify . --backend deepseek --obsidian --exclude ".git,.obsidian,.trash,graphify-out"
+          graphify cluster-only . --backend=deepseek
+          echo "Graph built with Mistral ($GRAPHIFY_DEEPSEEK_MODEL)" >> "$GITHUB_STEP_SUMMARY"
+
       # OpenRouter rotates its free models, so a hard-coded ":free" slug breaks
       # every few weeks ("This model is unavailable for free"). Instead, ask
       # OpenRouter which free models answer right now and use those.
@@ -76,17 +103,17 @@ jobs:
       # tried first and the free models are the fallback.
       - name: Pick a working free OpenRouter model
         id: pick
-        if: env.BACKEND != 'gemini'
+        if: env.BACKEND != 'gemini' && steps.mistral.outcome != 'success'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           PREFERRED_MODEL: ${{ vars.GRAPHIFY_OPENROUTER_MODEL }}
         run: |
-          test -n "$OPENROUTER_API_KEY" || { echo "OPENROUTER_API_KEY secret is missing"; exit 1; }
+          test -n "$OPENROUTER_API_KEY" || { echo "::error::No working backend: add a MISTRAL_API_KEY (or OPENROUTER_API_KEY) Actions secret"; exit 1; }
           # Exits 0 with limited=true when today's free allowance is already used.
           python .github/scripts/pick_openrouter_model.py
 
       - name: Build graph (OpenRouter)
-        if: env.BACKEND != 'gemini'
+        if: env.BACKEND != 'gemini' && steps.mistral.outcome != 'success'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENAI_BASE_URL: https://openrouter.ai/api/v1
