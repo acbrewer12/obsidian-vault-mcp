@@ -92,15 +92,31 @@ jobs:
         run: |
           npm install -g @anthropic-ai/claude-code >/dev/null
           log="$RUNNER_TEMP/claude.log"
-          if ! { graphify . --backend claude-cli --obsidian --exclude ".git,.obsidian,.trash,graphify-out" \
-                 && graphify cluster-only . --backend=claude-cli; } 2>&1 | tee "$log"; then
-            if grep -qiE "invalid api key|oauth|authenticat|401" "$log"; then
+          ex='.git,.obsidian,.trash,graphify-out'
+          # Pass 1: smaller chunks than graphify's 60k default. With 60k, Haiku
+          # skipped some long chat-log notes and graphify's shrink guard then
+          # refused to save the graph at all.
+          # Pass 2 (only if pass 1 was incomplete): only the leftover files are
+          # re-sent (everything else is cached), in even smaller chunks, and
+          # --allow-partial saves the graph anyway. Anything still missing is
+          # marked for retry, so the next daily run picks it up.
+          build() {
+            graphify . --backend claude-cli --obsidian --exclude "$ex" "$@" 2>&1 | tee -a "$log"
+          }
+          fail() {
+            if grep -qiE "invalid api key|oauth token|authentication_error|unauthorized|HTTP 401" "$log"; then
               echo "::error::Claude sign-in failed. Make a new token with 'claude setup-token' and update the CLAUDE_CODE_OAUTH_TOKEN secret."
-            elif grep -qiE "usage limit|rate limit|429" "$log"; then
+            elif grep -qiE "usage limit|rate.limit|rate_limit_error|HTTP 429" "$log"; then
               echo "::warning::Hit the Claude plan's usage limit. Whatever was built is cached; the next run continues."
             fi
             exit 1
+          }
+          if ! build --token-budget 20000; then
+            grep -qiE "invalid api key|oauth token|authentication_error|unauthorized|HTTP 401|usage limit|rate.limit|rate_limit_error|HTTP 429" "$log" && fail
+            echo "::warning::Some notes were skipped; retrying just those in smaller chunks."
+            build --token-budget 8000 --allow-partial || fail
           fi
+          graphify cluster-only . --backend=claude-cli 2>&1 | tee -a "$log" || fail
           echo "Graph built with Claude ($GRAPHIFY_CLAUDE_CLI_ARGS)" >> "$GITHUB_STEP_SUMMARY"
 
       # OpenRouter rotates its free models, so a hard-coded ":free" slug breaks
